@@ -107,6 +107,24 @@ async fn pair_wireless_adb(
 }
 
 #[tauri::command]
+async fn sync_stream_rect(
+    state: State<'_, AppState>,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> Result<(), String> {
+    state.scrcpy.sync_stream_rect(x, y, width, height).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_stream_visible(state: State<'_, AppState>, visible: bool) -> Result<(), String> {
+    state.scrcpy.set_stream_visible(visible).await;
+    Ok(())
+}
+
+#[tauri::command]
 async fn send_android_key(state: State<'_, AppState>, keycode: u32) -> Result<(), String> {
     let paired = state.config.lock().await.paired_device.clone();
     if let Some(dev) = paired {
@@ -211,6 +229,8 @@ pub fn run() {
             start_qr_pairing,
             connect_paired_device,
             pair_wireless_adb,
+            sync_stream_rect,
+            set_stream_visible,
             send_android_key,
             save_preferences,
             forget_paired_device,

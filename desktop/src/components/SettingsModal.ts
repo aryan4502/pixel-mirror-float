@@ -1,15 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Preferences, UpdateCheckResult, UpdateProgress } from "../types";
+import QRCode from "qrcode";
+import type { Preferences, QrPairingInfo, UpdateCheckResult, UpdateProgress } from "../types";
 
 export function openSettingsModal(
   prefs: Preferences,
   appVersion: string,
   onSaved: (next: Preferences) => void,
-  onForgotten: () => void
+  onForgotten: () => void,
+  autoShowQr = false
 ): void {
   const existing = document.querySelector(".settings-backdrop");
   if (existing) existing.remove();
+
+  // Hide embedded scrcpy HWND while Settings modal is open
+  invoke("set_stream_visible", { visible: false }).catch(() => {});
 
   const backdrop = document.createElement("div");
   backdrop.className = "settings-backdrop";
@@ -66,6 +71,14 @@ export function openSettingsModal(
       </label>
 
       <div style="border-top:1px solid var(--border-subtle);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
+        <button class="btn-secondary" id="btnShowQr" type="button">Show Pairing QR Code</button>
+        <div id="settingsQrBox" style="display:none;flex-direction:column;align-items:center;gap:6px;background:#fff;padding:10px;border-radius:10px;border:1px solid var(--border-subtle);">
+          <div id="settingsQrSvg"></div>
+          <div id="settingsQrMeta" style="font-family:var(--font-mono);font-size:0.68rem;color:var(--text-muted);"></div>
+        </div>
+      </div>
+
+      <div style="border-top:1px solid var(--border-subtle);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
         <button class="btn-secondary" id="btnCheckUpdates" type="button">Check for Updates (GitHub)</button>
         <div id="updateStatus" style="font-size:0.74rem;color:var(--text-muted);"></div>
         <div class="progress-track" id="updateTrack" style="display:none;">
@@ -95,7 +108,34 @@ export function openSettingsModal(
   const close = () => {
     unlistenProgress?.();
     backdrop.remove();
+    invoke("set_stream_visible", { visible: true }).catch(() => {});
   };
+
+  const qrBox = backdrop.querySelector<HTMLElement>("#settingsQrBox")!;
+  const qrSvg = backdrop.querySelector<HTMLElement>("#settingsQrSvg")!;
+  const qrMeta = backdrop.querySelector<HTMLElement>("#settingsQrMeta")!;
+
+  const loadQr = async () => {
+    qrBox.style.display = "flex";
+    qrMeta.textContent = "Generating QR…";
+    try {
+      const info = await invoke<QrPairingInfo>("start_qr_pairing");
+      qrSvg.innerHTML = await QRCode.toString(JSON.stringify(info), {
+        type: "svg",
+        margin: 1,
+        width: 170,
+        color: { dark: "#1a1b1e", light: "#ffffff" },
+      });
+      qrMeta.textContent = `${info.ip}:${info.port} • Scan with Android app`;
+    } catch (err) {
+      qrMeta.textContent = `QR Error: ${String(err)}`;
+    }
+  };
+
+  backdrop.querySelector("#btnShowQr")?.addEventListener("click", loadQr);
+  if (autoShowQr) {
+    loadQr();
+  }
 
   backdrop.querySelector("#btnClose")?.addEventListener("click", close);
 

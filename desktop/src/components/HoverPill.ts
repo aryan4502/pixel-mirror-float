@@ -2,7 +2,7 @@ export interface HoverPillActions {
   onToggleCinema: () => boolean;
   onTogglePin: () => Promise<boolean>;
   onKey: (keycode: number) => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (showQr?: boolean) => void;
 }
 
 export function renderHoverPill(
@@ -19,6 +19,7 @@ export function renderHoverPill(
       <button class="pill-btn" id="pillPower" title="Power / Lock">Lock</button>
       <button class="pill-btn" id="pillBack" title="Back">Back</button>
       <button class="pill-btn" id="pillHome" title="Home">Home</button>
+      <button class="pill-btn" id="pillQr" title="Show Pairing QR Code">QR</button>
       <button class="pill-btn" id="pillSettings" title="Settings">⚙</button>
     </div>
   `;
@@ -41,5 +42,6 @@ export function renderHoverPill(
   host.querySelector("#pillPower")?.addEventListener("click", () => actions.onKey(26));
   host.querySelector("#pillBack")?.addEventListener("click", () => actions.onKey(4));
   host.querySelector("#pillHome")?.addEventListener("click", () => actions.onKey(3));
-  host.querySelector("#pillSettings")?.addEventListener("click", actions.onOpenSettings);
+  host.querySelector("#pillQr")?.addEventListener("click", () => actions.onOpenSettings(true));
+  host.querySelector("#pillSettings")?.addEventListener("click", () => actions.onOpenSettings(false));
 }

@@ -8,7 +8,7 @@ import { renderParametricFrame, type FrameController } from "./components/Parame
 import { renderHoverPill } from "./components/HoverPill";
 import { openSettingsModal } from "./components/SettingsModal";
 
-const APP_VERSION = "0.1.2";
+const APP_VERSION = "0.1.3";
 
 async function bootstrap(): Promise<void> {
   const root = document.querySelector<HTMLElement>("#app");
@@ -22,7 +22,24 @@ async function bootstrap(): Promise<void> {
   const win = getCurrentWindow();
   await win.setAlwaysOnTop(isPinned);
 
-  const openSettings = () => {
+  const syncEmbeddedRect = () => {
+    const screenEl = document.querySelector<HTMLElement>(".device-screen");
+    if (!screenEl) return;
+    const rect = screenEl.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    invoke("sync_stream_rect", {
+      x: Math.round(rect.left * dpr),
+      y: Math.round(rect.top * dpr),
+      width: Math.round(rect.width * dpr),
+      height: Math.round(rect.height * dpr),
+    }).catch(() => {});
+  };
+
+  window.addEventListener("resize", () => {
+    requestAnimationFrame(syncEmbeddedRect);
+  });
+
+  const openSettings = (showQr = false) => {
     openSettingsModal(
       config.preferences,
       APP_VERSION,
@@ -32,7 +49,8 @@ async function bootstrap(): Promise<void> {
       async () => {
         config.paired_device = null;
         await renderCurrentState();
-      }
+      },
+      showQr
     );
   };
 
@@ -76,9 +94,9 @@ async function bootstrap(): Promise<void> {
         isCinema = !isCinema;
         frameCtrl?.setCinemaMode(isCinema);
         if (isCinema) {
-          win.setSize(new LogicalSize(960, 580)).catch(console.error);
+          win.setSize(new LogicalSize(960, 580)).then(() => setTimeout(syncEmbeddedRect, 120)).catch(console.error);
         } else {
-          win.setSize(new LogicalSize(360, 740)).catch(console.error);
+          win.setSize(new LogicalSize(360, 740)).then(() => setTimeout(syncEmbeddedRect, 120)).catch(console.error);
         }
         return isCinema;
       },
@@ -90,8 +108,10 @@ async function bootstrap(): Promise<void> {
       onKey: (keycode) => {
         invoke("send_android_key", { keycode }).catch(console.error);
       },
-      onOpenSettings: openSettings,
+      onOpenSettings: (showQr) => openSettings(showQr),
     });
+
+    requestAnimationFrame(syncEmbeddedRect);
 
     invoke("connect_paired_device").catch(() => {
       if (config.paired_device) {
@@ -116,15 +136,32 @@ async function bootstrap(): Promise<void> {
 
   await listen<boolean>("orientation-changed", (event) => {
     frameCtrl?.setLandscape(event.payload);
+    setTimeout(syncEmbeddedRect, 200);
   });
 
   await listen<string>("mirror-status", (event) => {
     if (event.payload === "connected") {
+      syncEmbeddedRect();
       frameCtrl?.setStatusText("Connected", "Wireless ADB stream active", true);
     }
   });
 
-  await listen("open-settings", openSettings);
+  await listen("mirror-disconnected", () => {
+    if (config.paired_device) {
+      frameCtrl?.showWirelessPairPrompt(
+        config.paired_device.ip_address,
+        async (pairPort, pairCode, connectPort) => {
+          await invoke("pair_wireless_adb", {
+            pairPort,
+            pairCode,
+            connectPort: connectPort ?? null,
+          });
+        }
+      );
+    }
+  });
+
+  await listen("open-settings", () => openSettings(false));
 
   await renderCurrentState();
 }

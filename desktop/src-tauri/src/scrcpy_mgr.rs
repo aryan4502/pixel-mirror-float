@@ -2,7 +2,7 @@ use crate::config::{AppConfig, Preferences};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::time::{sleep, Duration};
@@ -17,9 +17,30 @@ fn apply_no_window(cmd: &mut Command) {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct StreamRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Default for StreamRect {
+    fn default() -> Self {
+        Self {
+            x: 24,
+            y: 24,
+            width: 272,
+            height: 600,
+        }
+    }
+}
+
 pub struct ScrcpyManager {
     active_process: Arc<Mutex<Option<Child>>>,
     orientation_task_active: Arc<Mutex<bool>>,
+    stream_hwnd: Arc<Mutex<Option<isize>>>,
+    stream_rect: Arc<Mutex<StreamRect>>,
 }
 
 impl ScrcpyManager {
@@ -27,6 +48,8 @@ impl ScrcpyManager {
         Self {
             active_process: Arc::new(Mutex::new(None)),
             orientation_task_active: Arc::new(Mutex::new(false)),
+            stream_hwnd: Arc::new(Mutex::new(None)),
+            stream_rect: Arc::new(Mutex::new(StreamRect::default())),
         }
     }
 
@@ -50,6 +73,97 @@ impl ScrcpyManager {
             }
         }
         PathBuf::from(format!("{}.exe", name))
+    }
+
+    pub fn resolve_scrcpy_server(scrcpy_exe: &PathBuf) -> Option<PathBuf> {
+        if let Some(parent) = scrcpy_exe.parent() {
+            let candidate = parent.join("scrcpy-server");
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    pub async fn sync_stream_rect(&self, x: i32, y: i32, width: i32, height: i32) {
+        let rect = StreamRect {
+            x,
+            y,
+            width: width.max(100),
+            height: height.max(100),
+        };
+        {
+            let mut guard = self.stream_rect.lock().await;
+            *guard = rect;
+        }
+        if let Some(hwnd) = *self.stream_hwnd.lock().await {
+            Self::position_child_hwnd(hwnd, rect);
+        }
+    }
+
+    pub async fn set_stream_visible(&self, visible: bool) {
+        if let Some(hwnd) = *self.stream_hwnd.lock().await {
+            #[cfg(target_os = "windows")]
+            unsafe {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOW};
+                ShowWindow(
+                    hwnd as *mut core::ffi::c_void,
+                    if visible { SW_SHOW } else { SW_HIDE },
+                );
+            }
+        }
+    }
+
+    fn position_child_hwnd(hwnd: isize, rect: StreamRect) {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+            };
+            SetWindowPos(
+                hwnd as *mut core::ffi::c_void,
+                HWND_TOP,
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn find_and_embed_scrcpy_window(app: &AppHandle, rect: StreamRect) -> Option<isize> {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, GetWindowLongPtrW, SetParent, SetWindowLongPtrW, GWL_STYLE, WS_CAPTION,
+            WS_CHILD, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
+        };
+
+        let title_wide: Vec<u16> = OsStr::new("PixelMirrorStream")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let scrcpy_hwnd = unsafe { FindWindowW(std::ptr::null(), title_wide.as_ptr()) };
+        if scrcpy_hwnd.is_null() {
+            return None;
+        }
+
+        let main_win = app.get_webview_window("main")?;
+        let parent_hwnd = main_win.hwnd().ok()?.0;
+
+        unsafe {
+            let style = GetWindowLongPtrW(scrcpy_hwnd, GWL_STYLE) as u32;
+            let new_style = (style & !(WS_POPUP | WS_CAPTION | WS_THICKFRAME)) | WS_CHILD | WS_VISIBLE;
+            SetWindowLongPtrW(scrcpy_hwnd, GWL_STYLE, new_style as isize);
+            SetParent(scrcpy_hwnd, parent_hwnd);
+        }
+
+        let hwnd_val = scrcpy_hwnd as isize;
+        Self::position_child_hwnd(hwnd_val, rect);
+        Some(hwnd_val)
     }
 
     pub async fn adb_pair(&self, ip: &str, port: u16, code: &str) -> Result<String, String> {
@@ -112,7 +226,6 @@ impl ScrcpyManager {
             return Ok(port);
         }
 
-        // Fallback: try mDNS Wireless Debugging port discovery if port 5555 isn't open
         if let Some(mdns_port) = self.discover_mdns_port(ip).await {
             let mdns_target = format!("{}:{}", ip, mdns_port);
             let mut mdns_cmd = Command::new(&adb);
@@ -129,26 +242,6 @@ impl ScrcpyManager {
         Err(format!("Could not connect to {}:{} over Wi-Fi ADB", ip, port))
     }
 
-    pub async fn send_keyevent(&self, ip: &str, port: u16, keycode: u32) -> Result<(), String> {
-        let adb = Self::resolve_binary("adb");
-        let target = format!("{}:{}", ip, port);
-        let mut cmd = Command::new(adb);
-        cmd.args([
-            "-s",
-            &target,
-            "shell",
-            "input",
-            "keyevent",
-            &keycode.to_string(),
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-        apply_no_window(&mut cmd);
-        cmd.spawn().map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    /// Check if an Android device is plugged in over USB (works 100% offline, zero Wi-Fi/internet).
     pub async fn find_usb_device(&self) -> Option<String> {
         let adb = Self::resolve_binary("adb");
         let mut cmd = Command::new(adb);
@@ -174,6 +267,29 @@ impl ScrcpyManager {
         let _ = cmd.output().await;
     }
 
+    pub async fn send_keyevent(&self, ip: &str, port: u16, keycode: u32) -> Result<(), String> {
+        let adb = Self::resolve_binary("adb");
+        let target = if let Some(usb) = self.find_usb_device().await {
+            usb
+        } else {
+            format!("{}:{}", ip, port)
+        };
+        let mut cmd = Command::new(adb);
+        cmd.args([
+            "-s",
+            &target,
+            "shell",
+            "input",
+            "keyevent",
+            &keycode.to_string(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        apply_no_window(&mut cmd);
+        cmd.spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub async fn start_mirroring_smart(
         &self,
         app: AppHandle,
@@ -182,13 +298,14 @@ impl ScrcpyManager {
         port: u16,
         prefs: &Preferences,
     ) -> Result<(String, u16), String> {
-        // 1. Priority: USB cable if plugged in (works 100% offline with zero Wi-Fi/internet)
         if let Some(usb_serial) = self.find_usb_device().await {
             self.enable_tcpip_over_usb(&usb_serial, port).await;
-            return self.launch_scrcpy(app, usb_serial.clone(), prefs).await.map(|_| (usb_serial, port));
+            return self
+                .launch_scrcpy(app, usb_serial.clone(), prefs)
+                .await
+                .map(|_| (usb_serial, port));
         }
 
-        // 2. Try primary IP + all fallback IPs (e.g. Tailscale 100.x.y.z, Hotspot, Wi-Fi)
         let mut candidates = vec![primary_ip.to_string()];
         for ip in fallback_ips {
             if !ip.is_empty() && !candidates.contains(ip) {
@@ -205,7 +322,10 @@ impl ScrcpyManager {
             }
         }
 
-        Err(format!("Could not connect to {} (USB, Local, or Tailscale)", primary_ip))
+        Err(format!(
+            "Could not connect to {} (USB, Local, or Tailscale)",
+            primary_ip
+        ))
     }
 
     async fn launch_scrcpy(
@@ -220,7 +340,11 @@ impl ScrcpyManager {
         let bitrate_arg = format!("{}M", prefs.video_bitrate_mbps.max(2));
         let fps_arg = prefs.max_fps.max(15).to_string();
 
-        let mut cmd = Command::new(scrcpy);
+        let mut cmd = Command::new(&scrcpy);
+        if let Some(server_path) = Self::resolve_scrcpy_server(&scrcpy) {
+            cmd.env("SCRCPY_SERVER_PATH", server_path);
+        }
+
         cmd.args([
             "-s",
             &target,
@@ -240,26 +364,69 @@ impl ScrcpyManager {
         if !prefs.audio_forwarding {
             cmd.arg("--no-audio");
         }
-        if prefs.always_on_top {
-            cmd.arg("--always-on-top");
-        }
 
         apply_no_window(&mut cmd);
 
-        let child = cmd
-            .stdout(Stdio::piped())
+        let mut child = cmd
+            .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Failed to start scrcpy: {}", e))?;
 
+        // Wait up to 4s for scrcpy window to appear and embed it inside the Pixel 9a frame
+        let rect = *self.stream_rect.lock().await;
+        let mut embedded_hwnd: Option<isize> = None;
+        for _ in 0..40 {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(format!("scrcpy exited early ({})", status));
+            }
+            #[cfg(target_os = "windows")]
+            {
+                if let Some(hwnd) = Self::find_and_embed_scrcpy_window(&app, rect) {
+                    embedded_hwnd = Some(hwnd);
+                    break;
+                }
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+
+        {
+            let mut h_guard = self.stream_hwnd.lock().await;
+            *h_guard = embedded_hwnd;
+        }
         {
             let mut guard = self.active_process.lock().await;
             *guard = Some(child);
         }
 
         let _ = app.emit("mirror-status", "connected");
-        self.spawn_orientation_watcher(app, target).await;
+        self.spawn_orientation_watcher(app.clone(), target).await;
+        self.spawn_exit_watcher(app).await;
         Ok(())
+    }
+
+    async fn spawn_exit_watcher(&self, app: AppHandle) {
+        let proc_ref = self.active_process.clone();
+        let hwnd_ref = self.stream_hwnd.clone();
+        let orient_ref = self.orientation_task_active.clone();
+
+        tokio::spawn(async move {
+            loop {
+                sleep(Duration::from_millis(600)).await;
+                let mut guard = proc_ref.lock().await;
+                let exited = match guard.as_mut() {
+                    Some(child) => matches!(child.try_wait(), Ok(Some(_))),
+                    None => break,
+                };
+                if exited {
+                    guard.take();
+                    *hwnd_ref.lock().await = None;
+                    *orient_ref.lock().await = false;
+                    let _ = app.emit("mirror-disconnected", ());
+                    break;
+                }
+            }
+        });
     }
 
     pub async fn start_mirroring(
@@ -279,6 +446,9 @@ impl ScrcpyManager {
         {
             let mut active = self.orientation_task_active.lock().await;
             *active = false;
+        }
+        {
+            *self.stream_hwnd.lock().await = None;
         }
         let mut guard = self.active_process.lock().await;
         if let Some(mut child) = guard.take() {
