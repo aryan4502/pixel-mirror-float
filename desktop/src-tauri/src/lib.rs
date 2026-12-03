@@ -4,7 +4,7 @@ mod scrcpy_mgr;
 mod updater;
 
 use config::{AppConfig, Preferences};
-use pairing::{generate_pairing_info, start_pairing_server, QrPairingInfo};
+use pairing::{ensure_pairing_server, generate_pairing_info, QrPairingInfo};
 use scrcpy_mgr::ScrcpyManager;
 use std::sync::Arc;
 use tauri::{
@@ -18,6 +18,8 @@ use updater::{check_github_release, download_and_install_update, UpdateCheckResu
 pub struct AppState {
     pub config: Arc<Mutex<AppConfig>>,
     pub scrcpy: Arc<ScrcpyManager>,
+    pub pairing_token: Arc<Mutex<String>>,
+    pub pairing_server_running: Arc<Mutex<bool>>,
 }
 
 #[tauri::command]
@@ -31,8 +33,10 @@ async fn start_qr_pairing(
     state: State<'_, AppState>,
 ) -> Result<QrPairingInfo, String> {
     let info = generate_pairing_info();
-    start_pairing_server(
+    ensure_pairing_server(
         app,
+        state.pairing_token.clone(),
+        state.pairing_server_running.clone(),
         info.token.clone(),
         state.config.clone(),
         state.scrcpy.clone(),
@@ -183,6 +187,8 @@ pub fn run() {
     let state = AppState {
         config: config.clone(),
         scrcpy: scrcpy.clone(),
+        pairing_token: Arc::new(Mutex::new(String::new())),
+        pairing_server_running: Arc::new(Mutex::new(false)),
     };
 
     tauri::Builder::default()

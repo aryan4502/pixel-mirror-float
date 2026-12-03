@@ -8,7 +8,7 @@ import { renderParametricFrame, type FrameController } from "./components/Parame
 import { renderHoverPill } from "./components/HoverPill";
 import { openSettingsModal } from "./components/SettingsModal";
 
-const APP_VERSION = "0.1.3";
+const APP_VERSION = "0.1.4";
 
 async function bootstrap(): Promise<void> {
   const root = document.querySelector<HTMLElement>("#app");

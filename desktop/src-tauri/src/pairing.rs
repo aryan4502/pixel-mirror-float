@@ -53,19 +53,33 @@ pub fn generate_pairing_info() -> QrPairingInfo {
     }
 }
 
-pub async fn start_pairing_server(
+pub async fn ensure_pairing_server(
     app: AppHandle,
-    expected_token: String,
+    active_token: Arc<Mutex<String>>,
+    server_running: Arc<Mutex<bool>>,
+    new_token: String,
     config_state: Arc<Mutex<AppConfig>>,
     scrcpy_mgr: Arc<ScrcpyManager>,
 ) -> Result<(), String> {
+    {
+        let mut t = active_token.lock().await;
+        *t = new_token;
+    }
+
+    let mut running = server_running.lock().await;
+    if *running {
+        return Ok(());
+    }
+
     let listener = TcpListener::bind(format!("0.0.0.0:{}", PAIRING_PORT))
         .await
         .map_err(|e| format!("Failed to bind pairing port {}: {}", PAIRING_PORT, e))?;
+    *running = true;
+    drop(running);
 
     tokio::spawn(async move {
         while let Ok((mut stream, addr)) = listener.accept().await {
-            let token_ref = expected_token.clone();
+            let token_ref = active_token.clone();
             let app_ref = app.clone();
             let cfg_ref = config_state.clone();
             let mgr_ref = scrcpy_mgr.clone();
@@ -76,8 +90,9 @@ pub async fn start_pairing_server(
                 let mut line = String::new();
 
                 if buf_reader.read_line(&mut line).await.is_ok() && !line.trim().is_empty() {
+                    let expected = token_ref.lock().await.clone();
                     match serde_json::from_str::<AndroidHandshakePayload>(line.trim()) {
-                        Ok(payload) if payload.token == token_ref => {
+                        Ok(payload) if payload.token == expected => {
                             let device_ip = if payload.device_ip.is_empty() {
                                 addr.ip().to_string()
                             } else {
@@ -85,7 +100,6 @@ pub async fn start_pairing_server(
                             };
                             let adb_port = payload.adb_port.unwrap_or(5555);
 
-                            // If Wireless Debugging pairing code was supplied, pair first
                             if let (Some(pair_port), Some(pair_code)) =
                                 (payload.adb_pair_port, payload.adb_pair_code)
                             {

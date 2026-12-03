@@ -77,11 +77,14 @@ fun CompanionApp(activity: ComponentActivity, prefs: PrefsStore) {
     ) { granted -> hasCameraPerm = granted }
 
     LaunchedEffect(pairedPc, autoConnect) {
-        val svcIntent = Intent(context, AutoConnectService::class.java)
-        if (pairedPc != null && autoConnect) {
-            ContextCompat.startForegroundService(context, svcIntent)
-        } else {
-            context.stopService(svcIntent)
+        try {
+            val svcIntent = Intent(context, AutoConnectService::class.java)
+            if (pairedPc != null && autoConnect) {
+                ContextCompat.startForegroundService(context, svcIntent)
+            } else {
+                context.stopService(svcIntent)
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -166,6 +169,7 @@ fun CompanionApp(activity: ComponentActivity, prefs: PrefsStore) {
                                             val adbPort = qr.optInt("adb_port", 5555)
                                             val token = qr.getString("token")
                                             val pcName = qr.optString("pc_name", "Windows PC")
+                                            statusMessage = "Connecting to $ip:$port…"
                                             val telemetry = DeviceTelemetry.extract(activity)
 
                                             val res = PairingClient.sendHandshake(
