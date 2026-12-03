@@ -8,7 +8,7 @@ import { renderParametricFrame, type FrameController } from "./components/Parame
 import { renderHoverPill } from "./components/HoverPill";
 import { openSettingsModal } from "./components/SettingsModal";
 
-const APP_VERSION = "0.1.0";
+const APP_VERSION = "0.1.1";
 
 async function bootstrap(): Promise<void> {
   const root = document.querySelector<HTMLElement>("#app");
@@ -93,8 +93,19 @@ async function bootstrap(): Promise<void> {
       onOpenSettings: openSettings,
     });
 
-    invoke("connect_paired_device").catch((err) => {
-      frameCtrl?.setStatusText("Reconnecting…", String(err), false);
+    invoke("connect_paired_device").catch(() => {
+      if (config.paired_device) {
+        frameCtrl?.showWirelessPairPrompt(
+          config.paired_device.ip_address,
+          async (pairPort, pairCode, connectPort) => {
+            await invoke("pair_wireless_adb", {
+              pairPort,
+              pairCode,
+              connectPort: connectPort ?? null,
+            });
+          }
+        );
+      }
     });
   }
 

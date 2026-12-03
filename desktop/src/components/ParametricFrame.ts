@@ -4,6 +4,10 @@ export interface FrameController {
   setLandscape: (landscape: boolean) => void;
   setCinemaMode: (cinema: boolean) => void;
   setStatusText: (title: string, subtitle: string, hidden?: boolean) => void;
+  showWirelessPairPrompt: (
+    ipAddress: string,
+    onPair: (pairPort: number, pairCode: string, connectPort?: number) => Promise<void>
+  ) => void;
   getCanvas: () => HTMLCanvasElement | null;
 }
 
@@ -55,13 +59,23 @@ export function renderParametricFrame(
       <div class="device-screen" style="border-radius:${cornerPx}px;">
         ${cutoutHtml}
         <canvas class="video-canvas" id="mirrorCanvas" width="${telemetry.screen_width_px}" height="${telemetry.screen_height_px}"></canvas>
-        <div class="stream-overlay" id="streamOverlay">
+        <div class="stream-overlay" id="streamOverlay" style="pointer-events:auto;">
           <span class="badge-orange">${telemetry.manufacturer} ${telemetry.model_name}</span>
           <div style="font-family:var(--font-display);font-size:1rem;font-weight:600;" id="overlayTitle">
-            Waiting for Wireless ADB…
+            Connecting…
           </div>
-          <div style="font-size:0.75rem;color:#9ca3af;max-width:210px;" id="overlaySub">
+          <div style="font-size:0.75rem;color:#9ca3af;max-width:220px;" id="overlaySub">
             Physical screen stays off (--turn-screen-off). Unlock directly from Windows.
+          </div>
+          <div id="wirelessPairBox" style="display:none;width:100%;max-width:230px;margin-top:8px;flex-direction:column;gap:6px;text-align:left;">
+            <div style="font-size:0.7rem;color:#d1d5db;line-height:1.35;">
+              Turn on <strong>Developer Options → Wireless Debugging</strong> on phone:
+            </div>
+            <input id="wpPairPort" type="number" placeholder="Pair Port (e.g. 37123)" style="padding:6px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.18);background:#16181d;color:#f4f2ed;font-size:0.75rem;" />
+            <input id="wpPairCode" type="text" placeholder="6-digit Pair Code" style="padding:6px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.18);background:#16181d;color:#f4f2ed;font-size:0.75rem;" />
+            <input id="wpConnPort" type="number" placeholder="Connect Port (optional)" style="padding:6px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.18);background:#16181d;color:#f4f2ed;font-size:0.75rem;" />
+            <button id="wpPairBtn" class="btn-primary" type="button" style="width:100%;margin-top:2px;">Pair &amp; Connect</button>
+            <div id="wpErr" style="font-size:0.68rem;color:#f87171;"></div>
           </div>
         </div>
       </div>
@@ -77,6 +91,12 @@ export function renderParametricFrame(
   const overlay = host.querySelector<HTMLElement>("#streamOverlay");
   const overlayTitle = host.querySelector<HTMLElement>("#overlayTitle");
   const overlaySub = host.querySelector<HTMLElement>("#overlaySub");
+  const pairBox = host.querySelector<HTMLElement>("#wirelessPairBox");
+  const pairBtn = host.querySelector<HTMLButtonElement>("#wpPairBtn");
+  const pairPortInput = host.querySelector<HTMLInputElement>("#wpPairPort");
+  const pairCodeInput = host.querySelector<HTMLInputElement>("#wpPairCode");
+  const connPortInput = host.querySelector<HTMLInputElement>("#wpConnPort");
+  const pairErr = host.querySelector<HTMLElement>("#wpErr");
   const canvas = host.querySelector<HTMLCanvasElement>("#mirrorCanvas");
 
   // Initialize hardware-accelerated WebCodecs VideoDecoder if supported
@@ -100,6 +120,37 @@ export function renderParametricFrame(
       if (overlayTitle) overlayTitle.textContent = title;
       if (overlaySub) overlaySub.textContent = subtitle;
       if (overlay) overlay.classList.toggle("hidden", hidden);
+      if (hidden && pairBox) pairBox.style.display = "none";
+    },
+    showWirelessPairPrompt(ipAddress, onPair) {
+      if (overlay) overlay.classList.remove("hidden");
+      if (overlayTitle) overlayTitle.textContent = `Wireless ADB (${ipAddress})`;
+      if (overlaySub) {
+        overlaySub.textContent = "Enter Wireless Debugging pairing code once, or connect USB and run 'adb tcpip 5555'.";
+      }
+      if (pairBox) pairBox.style.display = "flex";
+      if (pairBtn) {
+        pairBtn.onclick = async () => {
+          const pPort = Number(pairPortInput?.value || 0);
+          const pCode = (pairCodeInput?.value || "").trim();
+          const cPort = connPortInput?.value ? Number(connPortInput.value) : undefined;
+          if (!pPort || !pCode) {
+            if (pairErr) pairErr.textContent = "Enter Pair Port and 6-digit code.";
+            return;
+          }
+          if (pairErr) pairErr.textContent = "";
+          pairBtn.disabled = true;
+          pairBtn.textContent = "Pairing…";
+          try {
+            await onPair(pPort, pCode, cPort);
+          } catch (err) {
+            if (pairErr) pairErr.textContent = String(err);
+          } finally {
+            pairBtn.disabled = false;
+            pairBtn.textContent = "Pair & Connect";
+          }
+        };
+      }
     },
     getCanvas: () => canvas,
   };

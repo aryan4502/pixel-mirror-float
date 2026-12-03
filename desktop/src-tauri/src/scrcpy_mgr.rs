@@ -7,6 +7,16 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::time::{sleep, Duration};
 
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+fn apply_no_window(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+
 pub struct ScrcpyManager {
     active_process: Arc<Mutex<Option<Child>>>,
     orientation_task_active: Arc<Mutex<bool>>,
@@ -29,7 +39,8 @@ impl ScrcpyManager {
         if let Some(dir) = exe_dir {
             let candidates = [
                 dir.join(format!("{}.exe", name)),
-                dir.join("binaries").join(format!("{}-x86_64-pc-windows-msvc.exe", name)),
+                dir.join("binaries")
+                    .join(format!("{}-x86_64-pc-windows-msvc.exe", name)),
                 dir.join("binaries").join(format!("{}.exe", name)),
             ];
             for c in candidates {
@@ -43,42 +54,97 @@ impl ScrcpyManager {
 
     pub async fn adb_pair(&self, ip: &str, port: u16, code: &str) -> Result<String, String> {
         let adb = Self::resolve_binary("adb");
-        let output = Command::new(adb)
-            .args(["pair", &format!("{}:{}", ip, port), code])
+        let mut cmd = Command::new(adb);
+        cmd.args(["pair", &format!("{}:{}", ip, port), code]);
+        apply_no_window(&mut cmd);
+
+        let output = cmd
             .output()
             .await
             .map_err(|e| format!("Failed to execute adb pair: {}", e))?;
 
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        if output.status.success() {
+        if output.status.success() && stdout.to_lowercase().contains("successfully paired") {
             Ok(stdout)
         } else {
-            Err(String::from_utf8_lossy(&output.stderr).to_string())
+            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+            Err(format!("{} {}", stdout, stderr).trim().to_string())
         }
     }
 
-    pub async fn adb_connect(&self, ip: &str, port: u16) -> Result<bool, String> {
+    /// Discover dynamic Wireless Debugging port via `adb mdns services` for the given IP.
+    pub async fn discover_mdns_port(&self, target_ip: &str) -> Option<u16> {
+        let adb = Self::resolve_binary("adb");
+        let mut cmd = Command::new(adb);
+        cmd.args(["mdns", "services"]);
+        apply_no_window(&mut cmd);
+
+        let output = cmd.output().await.ok()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for line in stdout.lines() {
+            if line.contains("_adb-tls-connect._tcp") && line.contains(target_ip) {
+                if let Some(last_token) = line.split_whitespace().last() {
+                    if let Some((_, port_str)) = last_token.rsplit_once(':') {
+                        if let Ok(port) = port_str.parse::<u16>() {
+                            return Some(port);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub async fn adb_connect(&self, ip: &str, port: u16) -> Result<u16, String> {
         let adb = Self::resolve_binary("adb");
         let target = format!("{}:{}", ip, port);
-        let output = Command::new(adb)
-            .args(["connect", &target])
+        let mut cmd = Command::new(&adb);
+        cmd.args(["connect", &target]);
+        apply_no_window(&mut cmd);
+
+        let output = cmd
             .output()
             .await
             .map_err(|e| format!("Failed to run adb connect: {}", e))?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout.contains("connected to") || stdout.contains("already connected"))
+        if stdout.contains("connected to") || stdout.contains("already connected") {
+            return Ok(port);
+        }
+
+        // Fallback: try mDNS Wireless Debugging port discovery if port 5555 isn't open
+        if let Some(mdns_port) = self.discover_mdns_port(ip).await {
+            let mdns_target = format!("{}:{}", ip, mdns_port);
+            let mut mdns_cmd = Command::new(&adb);
+            mdns_cmd.args(["connect", &mdns_target]);
+            apply_no_window(&mut mdns_cmd);
+            if let Ok(out2) = mdns_cmd.output().await {
+                let s2 = String::from_utf8_lossy(&out2.stdout);
+                if s2.contains("connected to") || s2.contains("already connected") {
+                    return Ok(mdns_port);
+                }
+            }
+        }
+
+        Err(format!("Could not connect to {}:{} over Wi-Fi ADB", ip, port))
     }
 
     pub async fn send_keyevent(&self, ip: &str, port: u16, keycode: u32) -> Result<(), String> {
         let adb = Self::resolve_binary("adb");
         let target = format!("{}:{}", ip, port);
-        Command::new(adb)
-            .args(["-s", &target, "shell", "input", "keyevent", &keycode.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(adb);
+        cmd.args([
+            "-s",
+            &target,
+            "shell",
+            "input",
+            "keyevent",
+            &keycode.to_string(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        apply_no_window(&mut cmd);
+        cmd.spawn().map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -88,16 +154,13 @@ impl ScrcpyManager {
         ip: &str,
         port: u16,
         prefs: &Preferences,
-    ) -> Result<(), String> {
+    ) -> Result<u16, String> {
         self.stop_mirroring().await;
 
-        let connected = self.adb_connect(ip, port).await?;
-        if !connected {
-            return Err(format!("Could not connect to {}:{} over Wi-Fi ADB", ip, port));
-        }
+        let connected_port = self.adb_connect(ip, port).await?;
 
         let scrcpy = Self::resolve_binary("scrcpy");
-        let target = format!("{}:{}", ip, port);
+        let target = format!("{}:{}", ip, connected_port);
         let bitrate_arg = format!("{}M", prefs.video_bitrate_mbps.max(2));
         let fps_arg = prefs.max_fps.max(15).to_string();
 
@@ -125,6 +188,8 @@ impl ScrcpyManager {
             cmd.arg("--always-on-top");
         }
 
+        apply_no_window(&mut cmd);
+
         let child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -138,7 +203,7 @@ impl ScrcpyManager {
 
         let _ = app.emit("mirror-status", "connected");
         self.spawn_orientation_watcher(app, target).await;
-        Ok(())
+        Ok(connected_port)
     }
 
     pub async fn stop_mirroring(&self) {
@@ -168,16 +233,16 @@ impl ScrcpyManager {
                     }
                 }
                 let adb = Self::resolve_binary("adb");
-                if let Ok(out) = Command::new(adb)
-                    .args([
-                        "-s",
-                        &target,
-                        "shell",
-                        "dumpsys input | grep SurfaceOrientation",
-                    ])
-                    .output()
-                    .await
-                {
+                let mut cmd = Command::new(adb);
+                cmd.args([
+                    "-s",
+                    &target,
+                    "shell",
+                    "dumpsys input | grep SurfaceOrientation",
+                ]);
+                apply_no_window(&mut cmd);
+
+                if let Ok(out) = cmd.output().await {
                     let text = String::from_utf8_lossy(&out.stdout);
                     if let Some(idx) = text.find("SurfaceOrientation:") {
                         let rest = text[idx + "SurfaceOrientation:".len()..].trim();
@@ -192,7 +257,7 @@ impl ScrcpyManager {
                         }
                     }
                 }
-                sleep(Duration::from_millis(650)).await;
+                sleep(Duration::from_millis(750)).await;
             }
         });
     }
@@ -212,10 +277,17 @@ impl ScrcpyManager {
                 if let Some(dev) = paired {
                     let is_running = self.active_process.lock().await.is_some();
                     if !is_running {
-                        if let Ok(true) = self.adb_connect(&dev.ip_address, dev.adb_port).await {
-                            let _ = self
-                                .start_mirroring(app.clone(), &dev.ip_address, dev.adb_port, &prefs)
-                                .await;
+                        if let Ok(connected_port) = self
+                            .start_mirroring(app.clone(), &dev.ip_address, dev.adb_port, &prefs)
+                            .await
+                        {
+                            if connected_port != dev.adb_port {
+                                let mut cfg = config_state.lock().await;
+                                if let Some(d) = cfg.paired_device.as_mut() {
+                                    d.adb_port = connected_port;
+                                    let _ = cfg.save();
+                                }
+                            }
                         }
                     }
                 }

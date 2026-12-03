@@ -51,14 +51,53 @@ async fn connect_paired_device(
         (cfg.paired_device.clone(), cfg.preferences.clone())
     };
     if let Some(dev) = paired {
-        state
+        let port = state
             .scrcpy
             .start_mirroring(app, &dev.ip_address, dev.adb_port, &prefs)
             .await?;
+        if port != dev.adb_port {
+            let mut cfg = state.config.lock().await;
+            if let Some(d) = cfg.paired_device.as_mut() {
+                d.adb_port = port;
+                let _ = cfg.save();
+            }
+        }
         Ok(())
     } else {
         Err("No paired device found".to_string())
     }
+}
+
+#[tauri::command]
+async fn pair_wireless_adb(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pair_port: u16,
+    pair_code: String,
+    connect_port: Option<u16>,
+) -> Result<(), String> {
+    let (paired, prefs) = {
+        let cfg = state.config.lock().await;
+        (cfg.paired_device.clone(), cfg.preferences.clone())
+    };
+    let dev = paired.ok_or_else(|| "No paired device".to_string())?;
+    state
+        .scrcpy
+        .adb_pair(&dev.ip_address, pair_port, pair_code.trim())
+        .await?;
+
+    let target_port = connect_port.unwrap_or(dev.adb_port);
+    let active_port = state
+        .scrcpy
+        .start_mirroring(app, &dev.ip_address, target_port, &prefs)
+        .await?;
+
+    let mut cfg = state.config.lock().await;
+    if let Some(d) = cfg.paired_device.as_mut() {
+        d.adb_port = active_port;
+        let _ = cfg.save();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -165,6 +204,7 @@ pub fn run() {
             get_app_state,
             start_qr_pairing,
             connect_paired_device,
+            pair_wireless_adb,
             send_android_key,
             save_preferences,
             forget_paired_device,
