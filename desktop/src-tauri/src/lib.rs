@@ -51,9 +51,15 @@ async fn connect_paired_device(
         (cfg.paired_device.clone(), cfg.preferences.clone())
     };
     if let Some(dev) = paired {
-        let port = state
+        let (_target, port) = state
             .scrcpy
-            .start_mirroring(app, &dev.ip_address, dev.adb_port, &prefs)
+            .start_mirroring_smart(
+                app,
+                &dev.ip_address,
+                &dev.fallback_ips,
+                dev.adb_port,
+                &prefs,
+            )
             .await?;
         if port != dev.adb_port {
             let mut cfg = state.config.lock().await;

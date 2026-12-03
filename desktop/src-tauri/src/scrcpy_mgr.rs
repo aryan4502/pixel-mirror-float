@@ -148,19 +148,75 @@ impl ScrcpyManager {
         Ok(())
     }
 
-    pub async fn start_mirroring(
+    /// Check if an Android device is plugged in over USB (works 100% offline, zero Wi-Fi/internet).
+    pub async fn find_usb_device(&self) -> Option<String> {
+        let adb = Self::resolve_binary("adb");
+        let mut cmd = Command::new(adb);
+        cmd.args(["devices"]);
+        apply_no_window(&mut cmd);
+
+        let output = cmd.output().await.ok()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for line in stdout.lines().skip(1) {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 2 && parts[1] == "device" && !parts[0].contains(':') {
+                return Some(parts[0].to_string());
+            }
+        }
+        None
+    }
+
+    pub async fn enable_tcpip_over_usb(&self, serial: &str, port: u16) {
+        let adb = Self::resolve_binary("adb");
+        let mut cmd = Command::new(adb);
+        cmd.args(["-s", serial, "tcpip", &port.to_string()]);
+        apply_no_window(&mut cmd);
+        let _ = cmd.output().await;
+    }
+
+    pub async fn start_mirroring_smart(
         &self,
         app: AppHandle,
-        ip: &str,
+        primary_ip: &str,
+        fallback_ips: &[String],
         port: u16,
         prefs: &Preferences,
-    ) -> Result<u16, String> {
+    ) -> Result<(String, u16), String> {
+        // 1. Priority: USB cable if plugged in (works 100% offline with zero Wi-Fi/internet)
+        if let Some(usb_serial) = self.find_usb_device().await {
+            self.enable_tcpip_over_usb(&usb_serial, port).await;
+            return self.launch_scrcpy(app, usb_serial.clone(), prefs).await.map(|_| (usb_serial, port));
+        }
+
+        // 2. Try primary IP + all fallback IPs (e.g. Tailscale 100.x.y.z, Hotspot, Wi-Fi)
+        let mut candidates = vec![primary_ip.to_string()];
+        for ip in fallback_ips {
+            if !ip.is_empty() && !candidates.contains(ip) {
+                candidates.push(ip.clone());
+            }
+        }
+
+        for ip in &candidates {
+            if let Ok(connected_port) = self.adb_connect(ip, port).await {
+                let target = format!("{}:{}", ip, connected_port);
+                if self.launch_scrcpy(app.clone(), target, prefs).await.is_ok() {
+                    return Ok((ip.clone(), connected_port));
+                }
+            }
+        }
+
+        Err(format!("Could not connect to {} (USB, Local, or Tailscale)", primary_ip))
+    }
+
+    async fn launch_scrcpy(
+        &self,
+        app: AppHandle,
+        target: String,
+        prefs: &Preferences,
+    ) -> Result<(), String> {
         self.stop_mirroring().await;
 
-        let connected_port = self.adb_connect(ip, port).await?;
-
         let scrcpy = Self::resolve_binary("scrcpy");
-        let target = format!("{}:{}", ip, connected_port);
         let bitrate_arg = format!("{}M", prefs.video_bitrate_mbps.max(2));
         let fps_arg = prefs.max_fps.max(15).to_string();
 
@@ -203,6 +259,19 @@ impl ScrcpyManager {
 
         let _ = app.emit("mirror-status", "connected");
         self.spawn_orientation_watcher(app, target).await;
+        Ok(())
+    }
+
+    pub async fn start_mirroring(
+        &self,
+        app: AppHandle,
+        ip: &str,
+        port: u16,
+        prefs: &Preferences,
+    ) -> Result<u16, String> {
+        let connected_port = self.adb_connect(ip, port).await?;
+        let target = format!("{}:{}", ip, connected_port);
+        self.launch_scrcpy(app, target, prefs).await?;
         Ok(connected_port)
     }
 
@@ -277,8 +346,14 @@ impl ScrcpyManager {
                 if let Some(dev) = paired {
                     let is_running = self.active_process.lock().await.is_some();
                     if !is_running {
-                        if let Ok(connected_port) = self
-                            .start_mirroring(app.clone(), &dev.ip_address, dev.adb_port, &prefs)
+                        if let Ok((_target, connected_port)) = self
+                            .start_mirroring_smart(
+                                app.clone(),
+                                &dev.ip_address,
+                                &dev.fallback_ips,
+                                dev.adb_port,
+                                &prefs,
+                            )
                             .await
                         {
                             if connected_port != dev.adb_port {

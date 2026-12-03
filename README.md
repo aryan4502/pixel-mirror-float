@@ -11,9 +11,9 @@ Ultra-lightweight wireless Android-to-PC floating hardware mockup & companion ap
 
 | Platform | Download | Notes |
 | :--- | :--- | :--- |
-| **Windows 11 (Installer .exe)** | [**Download PixelMirrorFloat Setup (.exe)**](https://github.com/aryan4502/pixel-mirror-float/releases/latest/download/PixelMirrorFloat-0.1.1-setup.exe) | Recommended NSIS installer with built-in OTA updater |
-| **Windows 11 (MSI)** | [**Download PixelMirrorFloat (.msi)**](https://github.com/aryan4502/pixel-mirror-float/releases/latest/download/PixelMirrorFloat-0.1.1.msi) | Enterprise / MSI package |
-| **Android Companion (.apk)** | [**Download PixelMirrorCompanion (.apk)**](https://github.com/aryan4502/pixel-mirror-float/releases/latest/download/PixelMirrorCompanion-v0.1.0.apk) | Signed APK with QR pairing & in-app OTA self-updater |
+| **Windows 11 (Installer .exe)** | [**Download PixelMirrorFloat Setup (.exe)**](https://github.com/aryan4502/pixel-mirror-float/releases/latest/download/PixelMirrorFloat-0.1.2-setup.exe) | Recommended NSIS installer with built-in OTA updater |
+| **Windows 11 (MSI)** | [**Download PixelMirrorFloat (.msi)**](https://github.com/aryan4502/pixel-mirror-float/releases/latest/download/PixelMirrorFloat-0.1.2.msi) | Enterprise / MSI package |
+| **Android Companion (.apk)** | [**Download PixelMirrorCompanion (.apk)**](https://github.com/aryan4502/pixel-mirror-float/releases/latest/download/PixelMirrorCompanion-v0.1.2.apk) | Signed APK with QR pairing & in-app OTA self-updater |
 
 ---
 

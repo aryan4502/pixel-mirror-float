@@ -25,6 +25,8 @@ pub struct QrPairingInfo {
 struct AndroidHandshakePayload {
     token: String,
     device_ip: String,
+    #[serde(default)]
+    fallback_ips: Vec<String>,
     adb_port: Option<u16>,
     adb_pair_port: Option<u16>,
     adb_pair_code: Option<String>,
@@ -97,6 +99,11 @@ pub async fn start_pairing_server(
 
                             let paired = PairedDevice {
                                 ip_address: device_ip.clone(),
+                                fallback_ips: payload
+                                    .fallback_ips
+                                    .into_iter()
+                                    .filter(|ip| !ip.is_empty() && ip != &device_ip)
+                                    .collect(),
                                 adb_port,
                                 telemetry: payload.telemetry.clone(),
                                 paired_at_unix: now,

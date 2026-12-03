@@ -18,6 +18,7 @@ export interface DeviceTelemetry {
 
 export interface PairedDevice {
   ip_address: string;
+  fallback_ips?: string[];
   adb_port: number;
   telemetry: DeviceTelemetry;
   paired_at_unix: number;

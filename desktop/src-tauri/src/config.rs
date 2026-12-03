@@ -46,6 +46,8 @@ impl Default for DeviceTelemetry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairedDevice {
     pub ip_address: String,
+    #[serde(default)]
+    pub fallback_ips: Vec<String>,
     pub adb_port: u16,
     pub telemetry: DeviceTelemetry,
     pub paired_at_unix: u64,

@@ -1,6 +1,6 @@
 [package]
 name = "pixel-mirror-float"
-version = "0.1.1"
+version = "0.1.2"
 description = "Lightweight wireless Android-to-PC floating hardware mockup & scrcpy companion"
 authors = ["Aryan Tyagi"]
 edition = "2021"
