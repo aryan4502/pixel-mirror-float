@@ -1,0 +1,20 @@
+:root {
+  /* Concept A: Braun / Dieter Rams Tactile Minimal */
+  --bg-alabaster: #f4f2ed;
+  --surface-charcoal: #1a1b1e;
+  --surface-chassis: #23252a;
+  --surface-bezel: #0d0e11;
+  --accent-orange: #ff4d00;
+  --accent-orange-hover: #e04400;
+  --text-dark: #1a1b1e;
+  --text-light: #f4f2ed;
+  --text-muted: #6b6e76;
+  --border-subtle: rgba(26, 27, 30, 0.14);
+  --border-rim: rgba(255, 255, 255, 0.14);
+
+  --font-display: "Space Grotesk", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+
+  --ease-tactile: cubic-bezier(0.16, 1, 0.3, 1);
+}

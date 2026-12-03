@@ -1,0 +1,10 @@
+node_modules/
+dist/
+target/
+desktop/src-tauri/binaries/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.keystore
+*.jks

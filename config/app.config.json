@@ -1,0 +1,36 @@
+{
+  "appName": "Pixel Mirror Float",
+  "github": {
+    "owner": "aryan4502",
+    "repo": "pixel-mirror-float"
+  },
+  "network": {
+    "pairingPort": 57420,
+    "adbPort": 5555,
+    "streamWsPort": 57421
+  },
+  "defaults": {
+    "videoBitrateMbps": 16,
+    "maxFps": 60,
+    "audioForwarding": true,
+    "turnScreenOff": true,
+    "alwaysOnTop": true,
+    "autoCheckUpdates": true,
+    "startupBehavior": "auto_reconnect"
+  },
+  "calibratedDevice": {
+    "model_name": "Pixel 9a",
+    "manufacturer": "Google",
+    "screen_width_px": 1080,
+    "screen_height_px": 2424,
+    "density_dpi": 420,
+    "corner_radius_dp": 28,
+    "camera_cutout_type": "punch_hole",
+    "camera_cutout_bounds": {
+      "x": 510,
+      "y": 32,
+      "width": 60,
+      "height": 60
+    }
+  }
+}

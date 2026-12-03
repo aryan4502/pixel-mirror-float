@@ -1,0 +1,121 @@
+import "./styles/main.css";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import type { AppConfig, PairedDevice, QrPairingInfo } from "./types";
+import { renderQrPairingCard } from "./components/QrPairingCard";
+import { renderParametricFrame, type FrameController } from "./components/ParametricFrame";
+import { renderHoverPill } from "./components/HoverPill";
+import { openSettingsModal } from "./components/SettingsModal";
+
+const APP_VERSION = "0.1.0";
+
+async function bootstrap(): Promise<void> {
+  const root = document.querySelector<HTMLElement>("#app");
+  if (!root) return;
+
+  let config = await invoke<AppConfig>("get_app_state");
+  let frameCtrl: FrameController | null = null;
+  let isCinema = false;
+  let isPinned = config.preferences.always_on_top;
+
+  const win = getCurrentWindow();
+  await win.setAlwaysOnTop(isPinned);
+
+  const openSettings = () => {
+    openSettingsModal(
+      config.preferences,
+      APP_VERSION,
+      (nextPrefs) => {
+        config.preferences = nextPrefs;
+      },
+      async () => {
+        config.paired_device = null;
+        await renderCurrentState();
+      }
+    );
+  };
+
+  // Right-click context menu opens Settings cleanly without cluttering the floating mockup
+  window.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    openSettings();
+  });
+
+  async function renderCurrentState(): Promise<void> {
+    if (!root) return;
+
+    if (!config.paired_device) {
+      await win.setSize(new LogicalSize(340, 440));
+      const qrInfo = await invoke<QrPairingInfo>("start_qr_pairing");
+      await renderQrPairingCard(root, qrInfo, openSettings);
+      return;
+    }
+
+    await win.setSize(new LogicalSize(360, 740));
+    root.innerHTML = `
+      <div class="mockup-stage">
+        <div id="frameMount"></div>
+        <div id="pillMount"></div>
+      </div>
+    `;
+
+    const frameMount = root.querySelector<HTMLElement>("#frameMount")!;
+    const pillMount = root.querySelector<HTMLElement>("#pillMount")!;
+
+    frameCtrl = renderParametricFrame(
+      frameMount,
+      config.paired_device.telemetry,
+      (keycode) => {
+        invoke("send_android_key", { keycode }).catch(console.error);
+      }
+    );
+
+    renderHoverPill(pillMount, isPinned, {
+      onToggleCinema: () => {
+        isCinema = !isCinema;
+        frameCtrl?.setCinemaMode(isCinema);
+        if (isCinema) {
+          win.setSize(new LogicalSize(960, 580)).catch(console.error);
+        } else {
+          win.setSize(new LogicalSize(360, 740)).catch(console.error);
+        }
+        return isCinema;
+      },
+      onTogglePin: async () => {
+        isPinned = !isPinned;
+        await win.setAlwaysOnTop(isPinned);
+        return isPinned;
+      },
+      onKey: (keycode) => {
+        invoke("send_android_key", { keycode }).catch(console.error);
+      },
+      onOpenSettings: openSettings,
+    });
+
+    invoke("connect_paired_device").catch((err) => {
+      frameCtrl?.setStatusText("Reconnecting…", String(err), false);
+    });
+  }
+
+  await listen<PairedDevice>("device-paired", async (event) => {
+    config.paired_device = event.payload;
+    await renderCurrentState();
+  });
+
+  await listen<boolean>("orientation-changed", (event) => {
+    frameCtrl?.setLandscape(event.payload);
+  });
+
+  await listen<string>("mirror-status", (event) => {
+    if (event.payload === "connected") {
+      frameCtrl?.setStatusText("Connected", "Wireless ADB stream active", true);
+    }
+  });
+
+  await listen("open-settings", openSettings);
+
+  await renderCurrentState();
+}
+
+bootstrap().catch(console.error);
